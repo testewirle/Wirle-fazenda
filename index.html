@@ -21,8 +21,7 @@
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="Fazenda">
 <meta name="theme-color" content="#43a047">
-</head>
-<body>
+</head><body>
 <div class="caixa">
   <div class="emoji">🌻👩‍🌾🐶</div>
   <h1>Jogo da Fazenda</h1>
@@ -33,83 +32,206 @@
 </div>
 <script>
 (function () {
+  "use strict";
   var barra = document.getElementById("barra");
   var pct = document.getElementById("pct");
   var msg = document.getElementById("msg");
   var botao = document.getElementById("tentar");
-  var PARALELAS = 6;      // partes baixadas ao mesmo tempo
-  var TENTATIVAS = 4;     // tentativas por parte antes de desistir
-  var totalEstimado = 20; // ajusta sozinho conforme descobre as partes
+  var CACHE_NOME = "jogo-da-fazenda-v1"; // mesmo cache do sw.js (não é apagado por ele)
+  var CHAVE_JOGO = "./__jogo_montado__";
+  var TAM_PARTE = 800000; // tamanho de cada parte .b64 (a última é menor)
+  var ONDA = 24;          // partes pedidas TODAS de uma vez (antes eram 6)
+  var TENTATIVAS = 4;
+  var bytesRecebidos = 0;
+  var bytesEstimados = 20 * TAM_PARTE;
 
-  function mostrar(feitas) {
-    var p = Math.min(99, Math.round((feitas / totalEstimado) * 100));
+  function mostrar(frac) {
+    var p = Math.max(0, Math.min(99, Math.round(frac * 100)));
     barra.style.width = p + "%";
     pct.textContent = p + "%";
   }
-
+  function progresso() { mostrar(bytesRecebidos / bytesEstimados); }
   function esperar(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
 
-  // Baixa uma parte; devolve o texto, ou null se ela não existe (fim das partes).
-  function baixarParte(n) {
-    var nome = "partes/index.html.b64." + String(n).padStart(3, "0");
+  function abrir(html) {
+    barra.style.width = "100%";
+    pct.textContent = "100%";
+    msg.textContent = "Pronto! Abrindo a fazenda…";
+    document.open();
+    document.write(html);
+    document.close();
+  }
+
+  // fetch com prazo máximo, para nunca ficar preso numa rede travada
+  function fetchComPrazo(url, opcoes, ms) {
+    if (typeof AbortController === "undefined") return fetch(url, opcoes);
+    var ctl = new AbortController();
+    opcoes = opcoes || {};
+    opcoes.signal = ctl.signal;
+    var t = setTimeout(function () { ctl.abort(); }, ms);
+    return fetch(url, opcoes).then(function (r) { clearTimeout(t); return r; },
+      function (e) { clearTimeout(t); throw e; });
+  }
+
+  function abrirCache() {
+    if (!("caches" in window)) return Promise.resolve(null);
+    return caches.open(CACHE_NOME).then(function (c) { return c.match(CHAVE_JOGO); })
+      .catch(function () { return null; });
+  }
+
+  // Versão atual no servidor (arquivo pequenininho). null = sem internet/lento.
+  function versaoRemota() {
+    return fetchComPrazo("partes/SHA256.txt", { cache: "no-store" }, 2500)
+      .then(function (r) { return r.ok ? r.text() : null; })
+      .then(function (t) {
+        if (!t) return null;
+        var h = t.trim().split(/\s+/)[0];
+        return /^[0-9a-f]{64}$/i.test(h) ? h.toLowerCase() : null;
+      })
+      .catch(function () { return null; });
+  }
+
+  // Baixa uma parte contando os bytes que chegam (progresso de verdade).
+  // Devolve Uint8Array já decodificado, ou null se a parte não existe (fim).
+  function baixarParte(n, versao) {
+    var nome = "partes/index.html.b64." + String(n).padStart(3, "0") +
+      (versao ? "?v=" + versao.slice(0, 12) : "");
     var tentativa = 0;
     function tentar() {
       tentativa++;
-      return fetch(nome, { cache: "no-cache" }).then(function (r) {
+      var recebidosNesta = 0;
+      return fetchComPrazo(nome, { cache: "force-cache" }, 60000).then(function (r) {
         if (r.status === 404) return null;
         if (!r.ok) throw new Error("HTTP " + r.status);
-        return r.text();
+        if (!r.body || !r.body.getReader) {
+          return r.text().then(function (t) {
+            bytesRecebidos += t.length; progresso();
+            return t;
+          });
+        }
+        var leitor = r.body.getReader();
+        var pedacos = [];
+        var total = 0;
+        function ler() {
+          return leitor.read().then(function (res) {
+            if (res.done) {
+              var junto = new Uint8Array(total), pos = 0;
+              pedacos.forEach(function (p) { junto.set(p, pos); pos += p.length; });
+              return new TextDecoder("utf-8").decode(junto);
+            }
+            pedacos.push(res.value);
+            total += res.value.length;
+            recebidosNesta += res.value.length;
+            bytesRecebidos += res.value.length;
+            progresso();
+            return ler();
+          });
+        }
+        return ler();
+      }).then(function (texto) {
+        if (texto === null) return null;
+        texto = texto.trim();
+        // Cada parte (menos a última) tem tamanho múltiplo de 4: decodifica já.
+        var bin = atob(texto);
+        var bytes = new Uint8Array(bin.length);
+        for (var i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return bytes;
       }).catch(function (erro) {
+        bytesRecebidos -= recebidosNesta; // não conta duas vezes na nova tentativa
         if (tentativa >= TENTATIVAS) throw erro;
         msg.textContent = "A internet falhou um pouquinho, tentando de novo…";
-        return esperar(800 * tentativa).then(tentar);
+        return esperar(600 * tentativa).then(tentar);
       });
     }
     return tentar();
   }
 
+  function baixarTudo(versao, partesConhecidas) {
+    bytesRecebidos = 0;
+    bytesEstimados = (partesConhecidas || 20) * TAM_PARTE;
+    progresso();
+    var partes = [];
+    var inicio = 1;
+    var tamanhoOnda = (partesConhecidas || 20) + 1; // tudo de uma vez + 1 p/ detectar crescimento
+    function onda() {
+      var pedidos = [];
+      for (var n = inicio; n < inicio + tamanhoOnda; n++) {
+        (function (n) {
+          pedidos.push(baixarParte(n, versao).then(function (b) { partes[n - 1] = b; }));
+        })(n);
+      }
+      return Promise.all(pedidos).then(function () {
+        // Fim = primeira parte que não existe; tudo antes dela tem que existir.
+        var total = 0;
+        while (total < partes.length && partes[total]) total++;
+        if (total === inicio + tamanhoOnda - 1) { inicio += tamanhoOnda; tamanhoOnda = ONDA; return onda(); } // tem mais
+        if (total === 0) throw new Error("nenhuma parte");
+        partes.length = total;
+        return partes;
+      });
+    }
+    return onda();
+  }
+
+  function montar(partes) {
+    var total = 0;
+    partes.forEach(function (p) { total += p.length; });
+    var junto = new Uint8Array(total), pos = 0;
+    partes.forEach(function (p) { junto.set(p, pos); pos += p.length; });
+    return { bytes: junto, html: new TextDecoder("utf-8").decode(junto) };
+  }
+
+  // Confere a assinatura da versão (hash com o marcador, igual ao auto-update).
+  function conferir(html, versao) {
+    if (!versao || !window.crypto || !crypto.subtle) return Promise.resolve(true);
+    var texto = html.split(versao).join("__FAZENDA_HASH_EMBUTIDO__");
+    return crypto.subtle.digest("SHA-256", new TextEncoder().encode(texto))
+      .then(function (buf) {
+        var hex = Array.prototype.map.call(new Uint8Array(buf), function (b) {
+          return b.toString(16).padStart(2, "0");
+        }).join("");
+        return hex === versao;
+      }).catch(function () { return true; });
+  }
+
+  function guardarNoCache(html, versao, qtdPartes) {
+    if (!("caches" in window) || !versao) return Promise.resolve();
+    return caches.open(CACHE_NOME).then(function (c) {
+      return c.put(CHAVE_JOGO, new Response(html, {
+        headers: {
+          "Content-Type": "text/html; charset=utf-8",
+          "x-fazenda-hash": versao,
+          "x-fazenda-partes": String(qtdPartes)
+        }
+      }));
+    }).catch(function () {});
+  }
+
   function carregar() {
     botao.style.display = "none";
     msg.textContent = "Carregando o jogo…";
-    barra.style.width = "0%";
-    pct.textContent = "0%";
-    var partes = [];
-    var proxima = 1;
-    var feitas = 0;
-    var acabou = false;
+    mostrar(0);
+    return Promise.all([versaoRemota(), abrirCache()]).then(function (res) {
+      var versao = res[0], emCache = res[1];
+      var hashCache = emCache && emCache.headers.get("x-fazenda-hash");
+      var partesCache = emCache && parseInt(emCache.headers.get("x-fazenda-partes"), 10);
 
-    function trabalhador() {
-      if (acabou) return Promise.resolve();
-      var n = proxima++;
-      return baixarParte(n).then(function (texto) {
-        if (texto === null) { acabou = true; totalEstimado = Math.max(feitas, n - 1); return; }
-        partes[n - 1] = texto.trim();
-        feitas++;
-        if (feitas >= totalEstimado) totalEstimado = feitas + PARALELAS;
-        mostrar(feitas);
-        return trabalhador();
-      });
-    }
-
-    var trabalhadores = [];
-    for (var i = 0; i < PARALELAS; i++) trabalhadores.push(trabalhador());
-
-    return Promise.all(trabalhadores).then(function () {
-      // Confere se não faltou nenhuma parte no meio.
-      for (var j = 0; j < partes.length; j++) {
-        if (!partes[j]) throw new Error("parte faltando");
+      // Já tem esta versão guardada (ou está sem internet): abre na hora.
+      if (emCache && (!versao || versao === hashCache)) {
+        return emCache.text().then(abrir);
       }
-      barra.style.width = "100%";
-      pct.textContent = "100%";
-      msg.textContent = "Pronto! Abrindo a fazenda…";
-      var b64 = partes.join("");
-      var bin = atob(b64);
-      var bytes = new Uint8Array(bin.length);
-      for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
-      var html = new TextDecoder("utf-8").decode(bytes);
-      document.open();
-      document.write(html);
-      document.close();
+      return baixarTudo(versao, partesCache || 20).then(function (partes) {
+        var montado = montar(partes);
+        return conferir(montado.html, versao).then(function (ok) {
+          if (!ok) throw new Error("versao nao confere");
+          return guardarNoCache(montado.html, versao, partes.length)
+            .then(function () { abrir(montado.html); });
+        });
+      }).catch(function (erro) {
+        // Deu errado baixando a versão nova: se tem uma guardada, abre ela.
+        if (emCache) return emCache.text().then(abrir);
+        throw erro;
+      });
     }).catch(function () {
       msg.textContent = "Não consegui carregar o jogo. Verifique sua internet e toque em Tentar de novo.";
       botao.style.display = "inline-block";
