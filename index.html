@@ -4,30 +4,115 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Jogo da Fazenda</title>
-<style>body{font-family:sans-serif;background:#87ceeb;display:flex;align-items:center;justify-content:center;height:100vh;margin:0;text-align:center;color:#2d5016}div{font-size:22px}</style>
+<style>
+  *{box-sizing:border-box}
+  body{font-family:sans-serif;background:linear-gradient(#87ceeb,#cdeffd);display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0;text-align:center;color:#2d5016;padding:20px}
+  .caixa{width:100%;max-width:340px}
+  .emoji{font-size:64px;line-height:1}
+  h1{font-size:26px;margin:10px 0 4px}
+  p{font-size:17px;margin:6px 0 16px}
+  .trilho{background:#ffffffaa;border:2px solid #2d5016;border-radius:999px;height:26px;overflow:hidden}
+  .barra{background:#43a047;height:100%;width:0%;transition:width .25s ease}
+  .pct{font-size:22px;font-weight:bold;margin-top:10px}
+  button{display:none;margin-top:16px;font-size:19px;font-weight:bold;color:#fff;background:#43a047;border:0;border-radius:999px;padding:14px 28px;cursor:pointer}
+</style>
 </head>
 <body>
-<div>🌻<br>Carregando o Jogo da Fazenda…</div>
+<div class="caixa">
+  <div class="emoji">🌻👩‍🌾🐶</div>
+  <h1>Jogo da Fazenda</h1>
+  <p id="msg">Carregando o jogo…</p>
+  <div class="trilho"><div class="barra" id="barra"></div></div>
+  <div class="pct" id="pct">0%</div>
+  <button id="tentar" type="button">Tentar de novo</button>
+</div>
 <script>
-(async () => {
-  try {
-    let b64 = "";
-    for (let i = 1; i <= 99; i++) {
-      const nome = "partes/index.html.b64." + String(i).padStart(3, "0");
-      const r = await fetch(nome);
-      if (!r.ok) break;
-      b64 += (await r.text()).trim();
-    }
-    const bin = atob(b64);
-    const bytes = new Uint8Array(bin.length);
-    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-    const html = new TextDecoder("utf-8").decode(bytes);
-    document.open();
-    document.write(html);
-    document.close();
-  } catch (e) {
-    document.body.innerHTML = "<div>Não consegui carregar o jogo. Verifique a internet e recarregue a página.</div>";
+(function () {
+  var barra = document.getElementById("barra");
+  var pct = document.getElementById("pct");
+  var msg = document.getElementById("msg");
+  var botao = document.getElementById("tentar");
+  var PARALELAS = 6;      // partes baixadas ao mesmo tempo
+  var TENTATIVAS = 4;     // tentativas por parte antes de desistir
+  var totalEstimado = 20; // ajusta sozinho conforme descobre as partes
+
+  function mostrar(feitas) {
+    var p = Math.min(99, Math.round((feitas / totalEstimado) * 100));
+    barra.style.width = p + "%";
+    pct.textContent = p + "%";
   }
+
+  function esperar(ms) { return new Promise(function (r) { setTimeout(r, ms); }); }
+
+  // Baixa uma parte; devolve o texto, ou null se ela não existe (fim das partes).
+  function baixarParte(n) {
+    var nome = "partes/index.html.b64." + String(n).padStart(3, "0");
+    var tentativa = 0;
+    function tentar() {
+      tentativa++;
+      return fetch(nome, { cache: "no-cache" }).then(function (r) {
+        if (r.status === 404) return null;
+        if (!r.ok) throw new Error("HTTP " + r.status);
+        return r.text();
+      }).catch(function (erro) {
+        if (tentativa >= TENTATIVAS) throw erro;
+        msg.textContent = "A internet falhou um pouquinho, tentando de novo…";
+        return esperar(800 * tentativa).then(tentar);
+      });
+    }
+    return tentar();
+  }
+
+  function carregar() {
+    botao.style.display = "none";
+    msg.textContent = "Carregando o jogo…";
+    barra.style.width = "0%";
+    pct.textContent = "0%";
+    var partes = [];
+    var proxima = 1;
+    var feitas = 0;
+    var acabou = false;
+
+    function trabalhador() {
+      if (acabou) return Promise.resolve();
+      var n = proxima++;
+      return baixarParte(n).then(function (texto) {
+        if (texto === null) { acabou = true; totalEstimado = Math.max(feitas, n - 1); return; }
+        partes[n - 1] = texto.trim();
+        feitas++;
+        if (feitas >= totalEstimado) totalEstimado = feitas + PARALELAS;
+        mostrar(feitas);
+        return trabalhador();
+      });
+    }
+
+    var trabalhadores = [];
+    for (var i = 0; i < PARALELAS; i++) trabalhadores.push(trabalhador());
+
+    return Promise.all(trabalhadores).then(function () {
+      // Confere se não faltou nenhuma parte no meio.
+      for (var j = 0; j < partes.length; j++) {
+        if (!partes[j]) throw new Error("parte faltando");
+      }
+      barra.style.width = "100%";
+      pct.textContent = "100%";
+      msg.textContent = "Pronto! Abrindo a fazenda…";
+      var b64 = partes.join("");
+      var bin = atob(b64);
+      var bytes = new Uint8Array(bin.length);
+      for (var k = 0; k < bin.length; k++) bytes[k] = bin.charCodeAt(k);
+      var html = new TextDecoder("utf-8").decode(bytes);
+      document.open();
+      document.write(html);
+      document.close();
+    }).catch(function () {
+      msg.textContent = "Não consegui carregar o jogo. Verifique sua internet e toque em Tentar de novo.";
+      botao.style.display = "inline-block";
+    });
+  }
+
+  botao.addEventListener("click", carregar);
+  carregar();
 })();
 </script>
 </body>
