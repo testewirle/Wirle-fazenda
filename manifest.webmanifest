@@ -1,0 +1,20 @@
+{
+  "name": "Jogo da Fazenda",
+  "short_name": "Fazenda",
+  "description": "Plante, colha, pesque e cuide dos animais com a fazendeira e seu cachorrinho.",
+  "lang": "pt-BR",
+  "start_url": "index.html",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#87ceeb",
+  "theme_color": "#43a047",
+  "icons": [
+    {
+      "src": "icone.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
